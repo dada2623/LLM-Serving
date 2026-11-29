@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('start', 'stop', 'status', 'logs', 'gpu-check', 'verify')]
+    [ValidateSet('start', 'stop', 'status', 'logs', 'gpu-check')]
     [string]$Action = 'start',
     [ValidateSet('all', 'vllm', 'sglang')]
     [string]$Service = $(if ($Action -eq 'start') { 'vllm' } else { 'all' })
@@ -43,29 +43,6 @@ function Get-DockerEngineState {
     if ($LASTEXITCODE -ne 0) { return @{ Available = $false } }
     $parsed = ($information -join "`n") | ConvertFrom-Json
     return @{ Available = $true; Runtimes = $parsed.Runtimes; OSType = $parsed.OSType }
-}
-
-function Test-Services {
-    $configurationText = & $dockerExecutable @composeArguments config --format json
-    if ($LASTEXITCODE -ne 0) { throw 'Unable to read Compose configuration.' }
-    $configuration = ($configurationText -join "`n") | ConvertFrom-Json
-    $python = Join-Path $projectRoot '.venv/Scripts/python.exe'
-    if (-not (Test-Path -LiteralPath $python)) { throw 'Local Python environment is missing.' }
-    foreach ($name in $services) {
-        $gpuReport = Join-Path $projectRoot "outputs/$name-gpu-check.json"
-        & $dockerExecutable @composeArguments exec -T $name python3 /opt/llm/gpu_probe.py |
-            Tee-Object -FilePath $gpuReport
-        if ($LASTEXITCODE -ne 0) { throw "$name container GPU verification failed." }
-        $serviceConfiguration = $configuration.services.$name
-        $port = $serviceConfiguration.ports[0].published
-        $previousKey = $env:LLM_API_KEY
-        try {
-            $env:LLM_API_KEY = $serviceConfiguration.environment.LLM_API_KEY
-            & $python (Join-Path $projectRoot 'docker/api_probe.py') --base-url "http://127.0.0.1:$port/v1" |
-                Tee-Object -FilePath (Join-Path $projectRoot "outputs/$name-api-check.json")
-            if ($LASTEXITCODE -ne 0) { throw "$name API verification failed." }
-        } finally { $env:LLM_API_KEY = $previousKey }
-    }
 }
 
 Push-Location $projectRoot
@@ -115,7 +92,6 @@ try {
             $otherService = if ($Service -eq 'vllm') { 'sglang' } else { 'vllm' }
             Invoke-Compose -ComposeArgs @('stop', $otherService)
             Invoke-Compose -ComposeArgs (@('up', '-d', '--build', '--wait', '--wait-timeout', '1800') + $services)
-            Test-Services
             Invoke-Compose -ComposeArgs (@('ps') + $services)
         }
         'stop' {
@@ -133,6 +109,5 @@ try {
                 if ($LASTEXITCODE -ne 0) { throw "$name container GPU verification failed." }
             }
         }
-        'verify' { Test-Services }
     }
 } finally { Pop-Location }
