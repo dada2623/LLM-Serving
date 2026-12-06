@@ -14,6 +14,9 @@ CALIBRATION = 'epp-opt-calibration'
 CALIBRATION_ROUTE = 'x-epp-opt-calibration-route'
 CALIBRATION_ACCEPTED = 'x-epp-opt-calibration-accepted'
 CALIBRATION_PORTS = {'amd': 18081, 'nvidia': 18082, 'ap-nd': 18083, 'np-ad': 18084}
+CALIBRATION_UTILIZATION = 'epp-opt-calibration-utilization-detector'
+# The DOE sends up to 32 targets plus up to 8 background requests.
+CALIBRATION_QUEUE_THRESHOLD = 40
 
 
 def configure_envoy(text, calibration_enabled=False):
@@ -146,6 +149,15 @@ def render(source, envoy, calibration, image, model, runtime, verified_pd, state
         config, matches = re.subn(rf'^    {key}: .+$', lambda _: f'    {key}: {json.dumps(value)}', config, flags=re.M)
         if matches != 1:
             raise ValueError(f'Expected exactly one EPP config entry for {key}')
+    if calibration_namespace:
+        config = config.replace(
+            'plugins:\n',
+            f'plugins:\n- type: {CALIBRATION_UTILIZATION}\n'
+            f'  parameters:\n    queueDepthThreshold: {CALIBRATION_QUEUE_THRESHOLD}\n',
+            1,
+        )
+        config += (f'flowControl:\n  saturationDetector:\n'
+                   f'    pluginRef: {CALIBRATION_UTILIZATION}\n')
 
     predictor = 'epp-opt-predictor'
     predictor_label = {'app.kubernetes.io/name': predictor}

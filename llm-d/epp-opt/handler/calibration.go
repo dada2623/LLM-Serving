@@ -38,7 +38,14 @@ var calibrationLog = log.New(os.Stdout, "EPP_OPT_CALIBRATION ", 0)
 // The renderer strips client values on all inference listeners. Only the local
 // Envoy is trusted to supply the route on its ext_proc connection.
 func (h *Handler) calibrationRoute(ctx context.Context, req *scheduling.InferenceRequest) string {
-	if !h.config.CalibrationEnabled || req == nil {
+	if !h.config.CalibrationEnabled {
+		return ""
+	}
+	return localCalibrationRoute(ctx, req)
+}
+
+func localCalibrationRoute(ctx context.Context, req *scheduling.InferenceRequest) string {
+	if req == nil {
 		return ""
 	}
 	route := req.Headers[calibrationHeader]

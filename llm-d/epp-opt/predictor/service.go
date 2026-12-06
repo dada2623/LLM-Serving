@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"sync/atomic"
 
@@ -62,6 +63,11 @@ func New(seed, dir string) (*Service, error) {
 	s.current.Store(&saved)
 	if err := s.Train(); err != nil {
 		return nil, err
+	}
+	if seed != "" {
+		active := s.current.Load()
+		slog.Info("loaded calibration", "latencySamples", len(calibration),
+			"latencyGroups", len(active.groups), "version", active.Version)
 	}
 	return s, nil
 }
@@ -207,6 +213,16 @@ func (s *Service) Train() error {
 	if !changed {
 		return nil
 	}
+	sort.Slice(next.Fitted, func(i, j int) bool {
+		a, b := next.Fitted[i][0].Features, next.Fitted[j][0].Features
+		if a.Model != b.Model {
+			return a.Model < b.Model
+		}
+		if a.Runtime != b.Runtime {
+			return a.Runtime < b.Runtime
+		}
+		return a.Route < b.Route
+	})
 	bytes, err := json.Marshal(next.Fitted)
 	if err != nil {
 		return err

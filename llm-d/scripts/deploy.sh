@@ -10,20 +10,19 @@ router_version=${ROUTER_CHART_VERSION:-v0}
 router_node=${LLMD_ROUTER_NODE:-}
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
+if [[ "$mode" != linux ]]; then
+  echo '用法：deploy.sh <small|9b|9b-rxe> [linux]' >&2
+  exit 2
+fi
+
 case "$profile" in
   small) model_overlay=small; router_values="$root/router/router-small.values.yaml" ;;
   9b) model_overlay=9b; router_values="$root/router/router-9b.values.yaml" ;;
-  9b-rxe)
-    [[ "$mode" == linux ]] || { echo "9b-rxe 需要 Linux 节点" >&2; exit 2; }
-    exec "$root/pd/soft-roce/deploy.sh" rxe
-    ;;
-  *) echo '用法：deploy.sh <small|9b|9b-rxe> linux' >&2; exit 2 ;;
+  9b-rxe) exec "$root/pd/soft-roce/deploy.sh" rxe ;;
+  *) echo '用法：deploy.sh <small|9b|9b-rxe> [linux]' >&2; exit 2 ;;
 esac
 
-case "$mode" in
-  linux) kustomization="$root/manifests/modelserver/overlays/$model_overlay" ;;
-  *) echo '用法：deploy.sh <small|9b|9b-rxe> linux' >&2; exit 2 ;;
-esac
+kustomization="$root/manifests/modelserver/overlays/$model_overlay"
 
 command -v kubectl >/dev/null || { echo '缺少 kubectl' >&2; exit 127; }
 command -v helm >/dev/null || { echo '缺少 helm' >&2; exit 127; }

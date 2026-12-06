@@ -32,6 +32,9 @@ replace('cmd/epp/main.go', '\tctx := ctrl.SetupSignalHandler()',
         '''	ctx := ctrl.SetupSignalHandler()
 	plugin.Register(handler.Type, plugin.StabilityAlpha, handler.Factory)
 	plugin.Register(handler.WholeFilterType, plugin.StabilityAlpha, handler.WholeFilterFactory)''')
+replace('cmd/epp/main.go', '\tplugin.Register(handler.WholeFilterType, plugin.StabilityAlpha, handler.WholeFilterFactory)',
+        '''	plugin.Register(handler.WholeFilterType, plugin.StabilityAlpha, handler.WholeFilterFactory)
+	plugin.Register(handler.CalibrationUtilizationType, plugin.StabilityAlpha, handler.CalibrationUtilizationFactory)''')
 
 # Reuse upstream serial NIXLv2 orchestration with a per-request decode target.
 replace('pkg/sidecar/proxy/dispatch.go', '\t\tif prefillHostPort != "" {\n\t\t\troute.path',

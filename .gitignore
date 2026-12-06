@@ -6,7 +6,6 @@ __pycache__/
 *.py[cod]
 .env
 .env.*
-!.env.example
 models/
 checkpoints/
 outputs/
@@ -35,7 +34,6 @@ secrets.*
 /benchmark/
 runs/
 experiments/
-docker/amd-wsl/outputs/
 
 # Local machine configuration, captured diagnostics and personal scratch files.
 .DS_Store

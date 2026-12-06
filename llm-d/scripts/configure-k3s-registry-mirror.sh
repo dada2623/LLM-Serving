@@ -6,8 +6,8 @@ if [[ ${EUID} -ne 0 ]]; then
   exit 1
 fi
 
-registry=${K3S_REGISTRY_MIRROR:?请设置 K3S_REGISTRY_MIRROR}
-username=${K3S_REGISTRY_USER:?请设置 K3S_REGISTRY_USER}
+registry=${K3S_REGISTRY_MIRROR:-onesony.icu}
+username=${K3S_REGISTRY_USER:-dada}
 service=${1:-}
 case "$service" in
   server) k3s_service=k3s ;;

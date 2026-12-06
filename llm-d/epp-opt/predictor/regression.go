@@ -20,13 +20,14 @@ type groupKey struct {
 
 func key(f model.Features) groupKey { return groupKey{f.Model, f.Runtime, f.Route} }
 
-type vector [8]float64
+type vector [9]float64
 
 func features(f model.Features) vector {
 	return vector{
 		float64(f.Input) / 1024, float64(f.Budget) / 1024,
 		float64(f.Input-f.Prefill.Cached) / 576, float64(f.Prefill.Running) / 4, float64(f.Prefill.Waiting) / 2,
 		float64(f.Input-f.Decode.Cached) / 576, float64(f.Decode.Running) / 4, float64(f.Decode.Waiting) / 2,
+		float64(f.InFlight) / 2,
 	}
 }
 
@@ -133,18 +134,24 @@ func errorOn(r regression, validation []model.Observation) (first, token float64
 	if len(validation) < minValidation {
 		return 0, 0, false
 	}
+	var totalFirst, totalToken float64
 	for _, sample := range validation {
 		p, ok := r.interpolate(features(sample.Features), int64(sample.Output))
 		if !ok {
 			return 0, 0, false
 		}
-		first += math.Abs(p.TTFT-sample.TTFT) / sample.TTFT
+		first += math.Abs(p.TTFT - sample.TTFT)
+		totalFirst += sample.TTFT
 		if sample.Output > 1 {
 			actual := (sample.E2E - sample.TTFT) / float64(sample.Output-1)
-			token += math.Abs(p.TPOT-actual) / actual
+			token += math.Abs(p.TPOT - actual)
+			totalToken += actual
 		}
 	}
-	return first, token, true
+	if totalToken > 0 {
+		token /= totalToken
+	}
+	return first / totalFirst, token, true
 }
 
 func validate(candidate, previous regression, validation []model.Observation) bool {
@@ -154,14 +161,10 @@ func validate(candidate, previous regression, validation []model.Observation) bo
 	}
 	baseTTFT, baseTPOT, hasPrevious := errorOn(previous, validation)
 	if !hasPrevious {
-		// Cold-start models must stay within 50% mean absolute percentage error.
-		tpotCount := 0
-		for _, sample := range validation {
-			if sample.Output > 1 {
-				tpotCount++
-			}
-		}
-		return ttft <= 0.5*float64(len(validation)) && tpot <= 0.5*float64(tpotCount)
+		// Bound aggregate relative error without letting near-zero labels
+		// dominate the mixed idle and queued requests in a group.
+		return ttft <= 0.5 && tpot <= 0.5
 	}
-	return ttft <= baseTTFT*1.05+0.01 && tpot <= baseTPOT*1.05+0.01
+	const errorSlack = 0.01
+	return ttft <= baseTTFT*1.05+errorSlack && tpot <= baseTPOT*1.05+errorSlack
 }

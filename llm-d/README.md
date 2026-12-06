@@ -13,7 +13,7 @@
 | AMD GPU Agent | 1 | AMD device plugin 与 vLLM 模型服务 |
 | Router | 1 | LLM-D Router standalone chart、Envoy 和 endpoint picker |
 
-GPU 节点通过 `llm-d.ai/gpu-vendor` 标签区分。AMD 服务请求产品级 `amd.com/gpu-rx-7800-xt` 资源，NVIDIA 服务请求 `nvidia.com/gpu`。节点数量、地址和名称由目标集群提供，仓库不保存这些值。
+GPU 节点通过 `llm-d.ai/gpu-vendor` 标签区分。AMD 服务请求产品级 `amd.com/gpu-rx-7800-xt` 资源，NVIDIA 服务请求 `nvidia.com/gpu`。节点数量、地址和名称由目标集群提供。
 
 ## 目录
 
@@ -41,7 +41,7 @@ kubectl label node <amd-node> llm-d.ai/gpu-vendor=amd --overwrite
 - `/srv/llm-serving/models/Qwen3-0.6B`
 - `/srv/llm-serving/models/Qwen3.5-9B-AWQ`
 
-模型服务以离线模式启动。模型目录需要在 Pod 所调度到的节点上可读。
+模型服务以离线模式启动。
 
 ## 节点准备
 
@@ -52,7 +52,7 @@ sudo MODEL_SOURCE_DIR=/path/to/Qwen3-0.6B ./llm-d/scripts/prepare-nvidia-node.sh
 sudo MODEL_SOURCE_DIR=/path/to/Qwen3-0.6B ./llm-d/scripts/prepare-amd-node.sh
 ```
 
-脚本会复制模型、核对 `model.safetensors` 的 SHA256，并检查 GPU 运行时和 K3s Agent 状态。AMD 节点还会检查 `rocminfo`，NVIDIA 节点还会检查 `nvidia-smi` 和 containerd runtime 配置。
+脚本会复制模型、核对 `model.safetensors` 的 SHA256，并检查 GPU 运行时和 K3s Agent 状态。AMD 节点检查 `rocminfo`，NVIDIA 节点检查 `nvidia-smi` 和 containerd runtime 配置。
 
 ## Registry 和离线镜像
 

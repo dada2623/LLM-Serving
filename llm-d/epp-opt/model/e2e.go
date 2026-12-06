@@ -22,19 +22,20 @@ type Load struct {
 }
 
 type Features struct {
-	Model   string `json:"model"`
-	Runtime string `json:"runtime"`
-	Route   string `json:"route"`
-	Input   int    `json:"input_tokens"`
-	Budget  int64  `json:"output_budget"`
-	Prefill Load   `json:"prefill"`
-	Decode  Load   `json:"decode"`
+	Model    string `json:"model"`
+	Runtime  string `json:"runtime"`
+	Route    string `json:"route"`
+	Input    int    `json:"input_tokens"`
+	Budget   int64  `json:"output_budget"`
+	Prefill  Load   `json:"prefill"`
+	Decode   Load   `json:"decode"`
+	InFlight int64  `json:"in_flight,omitempty"`
 }
 
 func IsPD(route string) bool { return route == APND || route == NPAD }
 
 func (f Features) Valid() bool {
-	if f.Model == "" || f.Runtime == "" || f.Input <= 0 || f.Budget <= 0 {
+	if f.Model == "" || f.Runtime == "" || f.Input <= 0 || f.Budget <= 0 || f.InFlight < 0 {
 		return false
 	}
 	if f.Route != AMD && f.Route != NVIDIA && !IsPD(f.Route) {

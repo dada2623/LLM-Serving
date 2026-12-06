@@ -1,25 +1,23 @@
 # LLM-Serving
 
-在三节点 Linux K3s 集群上使用 NVIDIA RTX 5070 Ti 和 AMD RX 7800 XT 运行 vLLM。生产两端运行 Qwen3.5-9B-AWQ，普通 Router 在双副本之间分配整请求。生产配置 `9b-rxe` 已验证通过 Soft-RoCE 双向拉取 Prefill/Decode（P/D）的 KV Cache。仓库同时提供独立的 EPP-Opt 四路径调度实验。
+这是一个运行在三节点 Linux K3s 集群上的异构 GPU 推理实验平台，使用 **NVIDIA RTX 5070 Ti** 与 **AMD RX 7800 XT** 部署 vLLM，并通过 `llm-d` 与自研的 **EPP-Opt** 调度插件验证跨厂商 Prefill/Decode（P/D）分离推理与端到端延迟优化路由。
 
-## 当前部署
+## 集群与核心组件
 
-NAS 运行 K3s Server，两台 CachyOS 主机作为 GPU Agent。模型服务和 Router 位于 `llm-d-serving` 命名空间。
+NAS 运行 K3s Server，两台 CachyOS 主机作为 GPU Agent，模型服务与路由组件均部署在 `llm-d-serving` 命名空间：
 
-| Deployment | 配置与职责 |
+| 组件 | 说明 |
 | --- | --- |
-| `vllm-nvidia` | RTX 5070 Ti，`vllm/vllm-openai:v0.33.0`，申请 `nvidia.com/gpu` 和 `llm-d.ai/soft-roce` |
-| `vllm-amd` | RX 7800 XT，`vllm/vllm-openai-rocm:v0.33.0`，挂载 ROCm、NIXL 与支持 verbs 的 UCX，申请 `amd.com/gpu-rx-7800-xt` 和 `llm-d.ai/soft-roce` |
-| `llm-serving-epp` | Helm 部署的 Envoy/EPP，根据 InferencePool 在两个 vLLM 副本之间选择整请求落点 |
-| `epp-opt` | 独立实验入口，11 月 26 日验收的是现有两路径实例的普通生成 |
+| `vllm-nvidia` | RTX 5070 Ti，运行 `vllm/vllm-openai:v0.33.0`，申请 `nvidia.com/gpu` 与 `llm-d.ai/soft-roce` |
+| `vllm-amd` | RX 7800 XT，运行 `vllm/vllm-openai-rocm:v0.33.0`，申请 `amd.com/gpu-rx-7800-xt` 与 `llm-d.ai/soft-roce` |
+| `llm-serving-epp` | 默认 Envoy/EPP 入口，基于前缀亲和与负载在双端之间分配整请求 |
+| `epp-opt` | 实验性四路径优化调度入口，支持在整请求与跨厂商 P/D 之间逐请求择优 |
 
-两个 vLLM Pod 各占一张卡，使用 `TRITON_ATTN`、16,384 token 上下文和 8 个并发序列槽位，Deployment 以 `Recreate` 更新。NIXL 保留默认兼容性检查，Decode 通过 UCX 的 `rc_verbs/rxe_llm:1` 从 Prefill 拉取 KV。数据经两端 CPU buffer 暂存，NIXL 元数据仍走 TCP。
+生产配置 `9b-rxe` 运行 **Qwen3.5-9B-AWQ**（`TRITON_ATTN`，16,384 上下文，每端 8 个并发序列槽位）。跨节点 P/D 分离推理时，Decode 端通过 UCX Soft-RoCE（`rc_verbs/rxe_llm:1`）经 CPU staging buffer 从 Prefill 端拉取 KV Cache，控制面元数据走 TCP。双向（`AMD → NVIDIA` 与 `NVIDIA → AMD`）P/D 握手与 KV 传输均已通过验证，详情见 [Soft-RoCE 配置](llm-d/pd/soft-roce/README.md) 与 [P/D 验证说明](llm-d/pd/README.md)。
 
-2026 年 11 月 26 日，AMD Prefill → NVIDIA Decode 和 NVIDIA Prefill → AMD Decode 均通过握手与推理，分别在 1.378 s 和 1.343 s 内传输 381,026,304 字节。两个后端和两个入口均通过上线验收。Qwen3-0.6B 的 UCX TCP 验证和跨厂商 GPU buffer 直传诊断另有记录。 [9B Soft-RoCE 配置](llm-d/pd/soft-roce/README.md) · [P/D 验证](llm-d/pd/README.md) · [Soft-RoCE 数据路径](llm-d/pd/soft-roce/README.md#数据路径)
+## 快速部署与验收
 
-### 部署和访问
-
-准备 GPU 节点、模型权重和镜像后，从仓库根目录检查集群。 `9b-rxe` 要求两端已经具备 9B P/D 配置，并已安装 RXE 节点服务和设备插件。切换前先执行服务端 dry run。 [LLM-D 部署说明](llm-d/README.md) · [Soft-RoCE 安装与回滚](llm-d/pd/soft-roce/README.md)
+完成 GPU 节点准备、模型权重拉取和镜像导入后，可在仓库根目录检查集群并部署 `9b-rxe`：
 
 ```bash
 ./llm-d/scripts/check-cluster.sh
@@ -29,56 +27,47 @@ NAS 运行 K3s Server，两台 CachyOS 主机作为 GPU Agent。模型服务和 
 ./llm-d/scripts/smoke.sh
 ```
 
-已有 EPP-Opt 实例可用同一脚本验收。
+验收 `epp-opt` 入口：
 
 ```bash
 LLMD_ROUTER_SERVICE=epp-opt ./llm-d/scripts/smoke.sh
 ```
 
-### EPP-Opt 构建与选路
+更多节点准备与部署细节见 [LLM-D 部署说明](llm-d/README.md)。
 
-四路径版本注册 Go `e2e-aware-pd-profile-handler`，使用普通 Router 的整请求落点作为比较基准和回退路径。独立预测 Pod 批量估算各条路径的 TTFT 和 TPOT，并用已完成请求的反馈更新模型。EPP 用同一输出预算比较 AMD 整请求、NVIDIA 整请求、AMD Prefill → NVIDIA Decode（AP-ND）及 NVIDIA Prefill → AMD Decode（NP-AD）。 [EPP-Opt 构建与部署](llm-d/epp-opt/README.md)
+## EPP-Opt 四路径自动调度
 
-#### 优化路由决策树
+EPP-Opt 在 EPP 中注册了 `e2e-aware-pd-profile-handler` 插件（[handler.go](llm-d/epp-opt/handler/handler.go)），以默认 Router 选出的整请求端点作为基线和回退保底，同时向独立预测 Pod 批量请求各候选路径的 TTFT 与 TPOT，结合本次请求的输出预算计算端到端耗时：
+
+```text
+预测 E2E = 预测 TTFT + max(输出预算 − 1, 0) × 预测 TPOT
+```
 
 ```mermaid
 flowchart TD
-    A["默认 Router 选择整请求端点"] --> B{"有可用的默认端点？"}
-    B -->|否| C["沿用 EPP 的无可用端点处理"]
-    B -->|是| D["检查路径执行资格、缓存命中和负载快照"]
-    D --> E["批量预测合格路径的 TTFT、TPOT 和 E2E"]
-    E --> F{"预测有效，且有路径 E2E 严格更低、TTFT 增量 ≤ 5000 ms？"}
-    F -->|否| G["沿用默认落点"]
-    F -->|是| H["选择预测 E2E 最低的合格路径"]
-    H --> I["整请求直发，或由代理按选中的端点协调 P/D"]
+    A["默认 Router 选择整请求基线端点"] --> B{"基线可用？"}
+    B -->|否| C["沿用 EPP 默认处理"]
+    B -->|是| D["枚举四条路径并批量预测 TTFT / TPOT / E2E"]
+    D --> E{"存在预测 E2E 严格更低且 TTFT 增量 ≤ 5000 ms 的路径？"}
+    E -->|否| F["保留默认基线端点"]
+    E -->|是| G["切换至预测 E2E 最低的路径（整请求直发或经代理协调 P/D）"]
 ```
 
-```text
-预测 E2E = 预测 TTFT + max(预计输出 token 数 − 1, 0) × 预测 TPOT
-```
+可选路径包括 **AMD 整请求**、**NVIDIA 整请求**、**AMD Prefill → NVIDIA Decode（AP-ND）** 与 **NVIDIA Prefill → AMD Decode（NP-AD）**。P/D 方向默认关闭，需经过对应模型与运行配置的实测验证后，通过 `--verified-pd ap-nd` / `--verified-pd np-ad` 显式启用。详细设计与构建方式见 [EPP-Opt 文档](llm-d/epp-opt/README.md) 与 [E2E 插件配置](llm-d/epp-opt/epp-opt-benefit-plugins.yaml)。
 
-TTFT 是首 token 延迟，P/D 路径的 TTFT 包含 KV 交接和 Decode 等待。TPOT 是首 token 后的平均生成时间。两个 P/D 方向默认关闭，使用与模型和运行配置对应的实测结果，通过 `--verified-pd ap-nd` 或 `--verified-pd np-ad` 逐方向开启。 [E2E 插件配置](llm-d/epp-opt/epp-opt-benefit-plugins.yaml) · [Go 选路实现](llm-d/epp-opt/handler/handler.go)
+## EPP-Opt 压测结论
 
-## 历史压测
+在 Qwen3.5-9B-AWQ（每端 8 个并发槽位）的 27 波配对压测中，原始 Envoy/EPP 与 EPP-Opt 均完成 **306/306** 条目标请求。EPP-Opt 自动将 **13 条长上下文/长输出请求（2048 输入 / 2048 输出）** 调度至 `AMD Prefill → NVIDIA Decode`，执行去向与 Decode 侧 NIXL 传输均已核验（[完整压测报告](benchmark/baseline/20261128-benefit/REPORT.md) ）：
 
-### 9B 两路径 E2E 混合压测
+| 指标 | 原始 Envoy/EPP | EPP-Opt | 变化 |
+| --- | ---: | ---: | ---: |
+| AMD 整请求 / NVIDIA 整请求 / AP-ND | 144 / 162 / 0 | 142 / 151 / 13 | P/D +13 条 |
+| E2E P50 | 26.34 s | 25.65 s | −2.62% |
+| TPOT P50 | 29.42 ms/token | 27.78 ms/token | −5.59% |
+| TTFT P50 | 0.76 s | 0.94 s | +24.17% |
+| TTFT ≤ 5 s 达标数 | 266/306 | 251/306 | −15 条 |
 
-Qwen3.5-9B-AWQ 双端各 8 个序列槽，在 8、16、24 三档并发完成 18 个配对波，两臂各完成 288/288 条请求。当时仅比较 AMD 整请求和 AP-ND，使用绝对 TTFT 上限 5 秒。进入 E2E 比较的 123 条请求中，76 条的 P/D 预测 E2E 更短，其预测 TTFT 均超过 5 秒。 [四路径校准设计](benchmark/pd/DESIGN.md)
+在触发 AP-ND 的长请求上，原本走 AMD 整请求的 6 条请求 E2E P50 从 **69.19 s 降至 56.91 s**，原本走 NVIDIA 整请求的 7 条从 **56.21 s 变为 56.66 s**。
 
-### AMD Prefill → NVIDIA Decode 配对基线
-
-Qwen3-0.6B 共完成 111 个正式运行组、33 轮配对。下表为两端预热 1920 token、NVIDIA 有 4 条背景流且无排队、4 条新请求同时到达的输出长度对照。输入为 2048 token。
-差值为 P/D 与 AMD 完成整请求的差值。E2E 差值和变化率均取三轮配对的中位数，每轮变化率为该轮 E2E 差值除以 AMD 整请求的 E2E，负值表示缩短。goodput 按整组达标请求数除以总墙钟时间计算。
-
-配对基线的完整报告、负载设计和 SLO 记录保存在本地。
-
-| 输出 token | E2E 差值（秒） | E2E 变化率 | P/D E2E 胜出 | 总 goodput 差值（req/s） |
-| ---: | ---: | ---: | ---: | ---: |
-| 256 | +0.157 | +4.6% | 0/3 | −0.007 |
-| 512 | −0.402 | −5.9% | 3/3 | −0.013 |
-| 1024 | −1.459 | −10.8% | 3/3 | +0.069 |
-| 2048 | −3.767 | −13.9% | 3/3 | +0.047 |
-
-- **长输出收益来自 NVIDIA 显卡更快的 Decode。** 2048 输出档的 TPOT 从 AMD 的 13.181 ms 降到 P/D 的 10.993 ms。1024 和 2048 输出档同时通过 E2E、SLO、总 goodput 和已有流退化判据。
-- **NVIDIA 整请求与原路由形成独立对照。** 2048 输出档中，P/D 对原路由方式的 E2E 配对差中位数为 −1.508 s，胜出 2/3 轮。
-- **P/D 收益限制为 Decode 排队和大 KV 交接。** 热前缀 `2048/2048` 下，NVIDIA 从空闲到 8 条运行、2 条等待时，P/D TTFT 从 0.743 s 升到 8.629 s。
+实际 P/D 的收益在当前本地环境中相对有限，主要受限于硬件条件：两台部署 vLLM 的物理机仅通过 2.5G 交换机互联，KV Cache 交换走需要经过 CPU buffer 的 Soft-RoCE（RXE）协议。
+若更换为支持硬件 RDMA 的高速网卡，两端交换 KV Cache 的速度会有极大提升，优化效果也会随之改变；而不同硬件条件下各路径的实际优劣，正是由模型的校准环节自动测量并识别的。

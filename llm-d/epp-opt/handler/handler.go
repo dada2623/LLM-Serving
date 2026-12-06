@@ -18,13 +18,14 @@ import (
 	"github.com/llm-d/llm-d-router/pkg/epp/framework/interface/plugin"
 	"github.com/llm-d/llm-d-router/pkg/epp/framework/interface/requesthandling"
 	"github.com/llm-d/llm-d-router/pkg/epp/framework/interface/scheduling"
+	attrconcurrency "github.com/llm-d/llm-d-router/pkg/epp/framework/plugins/datalayer/attribute/concurrency"
 	attrprefix "github.com/llm-d/llm-d-router/pkg/epp/framework/plugins/datalayer/attribute/prefix"
 	tokenproducer "github.com/llm-d/llm-d-router/pkg/epp/framework/plugins/requesthandling/dataproducer/tokenizer"
 	"github.com/llm-d/llm-d-router/pkg/epp/framework/plugins/scheduling/filter/bylabel"
 )
 
 const (
-	Type             = "e2e-aware-pd-profile-handler"
+	Type             = "e2e-prediction-pd-profile-handler"
 	WholeFilterType  = "epp-opt-whole-request-filter"
 	candidateProfile = "epp-opt-candidates"
 	baselineProfile  = "default"
@@ -96,10 +97,15 @@ func (h *Handler) Produces() map[plugin.DataKey]any {
 }
 
 func (h *Handler) Consumes() plugin.DataDependencies {
-	return plugin.DataDependencies{Required: map[plugin.DataKey]any{
-		attrprefix.PrefixCacheMatchInfoDataKey: attrprefix.PrefixCacheMatchInfo{},
-		tokenproducer.TokenizedPromptDataKey:   fwkrequest.TokenizedRequest{},
-	}}
+	return plugin.DataDependencies{
+		Required: map[plugin.DataKey]any{
+			attrprefix.PrefixCacheMatchInfoDataKey: attrprefix.PrefixCacheMatchInfo{},
+			tokenproducer.TokenizedPromptDataKey:   fwkrequest.TokenizedRequest{},
+		},
+		Optional: map[plugin.DataKey]any{
+			attrconcurrency.InFlightLoadDataKey: attrconcurrency.InFlightLoad{},
+		},
+	}
 }
 
 type wholeRequestFilter struct{ name string }
@@ -165,11 +171,20 @@ func address(ep scheduling.Endpoint) string {
 func makePath(req *scheduling.InferenceRequest, runtime, route string, prefill, decode scheduling.Endpoint, p, d model.Load, input int, budget int64) path {
 	return path{
 		Candidate: model.Candidate{
-			ID:       route + "/" + endpointID(prefill) + "/" + endpointID(decode),
-			Features: model.Features{Model: req.TargetModel, Runtime: runtime, Route: route, Input: input, Budget: budget, Prefill: p, Decode: d},
+			ID: route + "/" + endpointID(prefill) + "/" + endpointID(decode),
+			Features: model.Features{Model: req.TargetModel, Runtime: runtime, Route: route, Input: input, Budget: budget,
+				Prefill: p, Decode: d, InFlight: max(inFlight(prefill), inFlight(decode))},
 		},
 		prefill: prefill, decode: decode,
 	}
+}
+
+func inFlight(ep scheduling.Endpoint) int64 {
+	value, _ := ep.Get(attrconcurrency.InFlightLoadDataKey)
+	if load, ok := value.(*attrconcurrency.InFlightLoad); ok && load != nil {
+		return max(0, load.Requests)
+	}
+	return 0
 }
 
 func requestFeatures(req *scheduling.InferenceRequest) (int, int64, string) {

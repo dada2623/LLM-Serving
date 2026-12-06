@@ -6,7 +6,7 @@ plugins:
 - type: prefix-cache-affinity-filter
 - type: token-load-scorer
 - type: epp-opt-whole-request-filter
-- type: e2e-aware-pd-profile-handler
+- type: e2e-prediction-pd-profile-handler
   parameters:
     predictorURL: http://epp-opt-predictor:8080
     model: Qwen3-0.6B

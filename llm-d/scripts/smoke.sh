@@ -5,7 +5,7 @@ namespace=${LLMD_NAMESPACE:-llm-d-serving}
 model=${LLMD_MODEL:-Qwen3-0.6B}
 router_service=${LLMD_ROUTER_SERVICE:-llm-serving-epp}
 port=${LLMD_SMOKE_PORT:-18080}
-ssh_host=${LLMD_KUBECTL_SSH_HOST:-}
+ssh_host=${LLMD_KUBECTL_SSH_HOST:-sony-memini-fnos}
 
 run_local_smoke() {
   local ns=$1
@@ -44,9 +44,9 @@ run_local_smoke() {
   printf '\nRouter smoke test passed\n'
 }
 
-if command -v kubectl >/dev/null 2>&1 && [[ -z "$ssh_host" ]]; then
+if command -v kubectl >/dev/null 2>&1 && [[ -z "${LLMD_KUBECTL_SSH_HOST:-}" ]]; then
   run_local_smoke "$namespace" "$router_service" "$model" "$port"
-elif [[ -n "$ssh_host" ]]; then
+else
   ssh -T -o ConnectTimeout=10 "$ssh_host" bash -s -- "$namespace" "$router_service" "$model" "$port" <<'REMOTE'
 set -euo pipefail
 namespace=$1
@@ -80,7 +80,4 @@ curl -fsS -X POST "http://127.0.0.1:$forward_port/v1/completions" \
   -d "$payload"
 printf '\nRouter smoke test passed\n'
 REMOTE
-else
-  echo '本机没有 kubectl。请设置 LLMD_KUBECTL_SSH_HOST，或在本机安装 kubectl。' >&2
-  exit 127
 fi
