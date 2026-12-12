@@ -10,6 +10,8 @@ TCP_UCX = "/srv/llm-serving/pd-runtime/ucx-1.23.2-rocm100"
 AMD_VENV = "/srv/llm-serving/venvs/vllm-rocm100-v033"
 CUDA_VERBS = "/opt/llm-serving/nvidia-rxe-verbs"
 CUDA_UCX_MODULES = "/usr/local/lib/python3.12/dist-packages/nixl_cu13.libs/ucx"
+VLLM_COMMAND = ["vllm", "serve"]
+AMD_RXE_COMMAND = ["/bin/sh", "-ec", 'ulimit -l unlimited; exec vllm serve "$@"', "vllm"]
 
 
 def host_volume(name, path):
@@ -83,8 +85,23 @@ def render(deployment, transport):
         volume = {"name": volume_name, "$patch": "delete"}
         mount = None
 
-    caps = container.get("securityContext", {}).get("capabilities", {}).get("add", [])
-    capabilities = sorted(set(caps) | {"IPC_LOCK"}) if enabled else [cap for cap in caps if cap != "IPC_LOCK"]
+    caps = set(container.get("securityContext", {}).get("capabilities", {}).get("add", []))
+    if enabled:
+        caps.add("IPC_LOCK")
+    else:
+        caps.discard("IPC_LOCK")
+    command_patch = {}
+    if vendor == "amd":
+        command = container.get("command")
+        if enabled:
+            if command not in (VLLM_COMMAND, AMD_RXE_COMMAND):
+                raise ValueError("Expected the AMD vllm serve command")
+            # ROCm stages KV in host memory that RXE must register with verbs.
+            caps.add("SYS_RESOURCE")
+            command_patch["command"] = AMD_RXE_COMMAND
+        elif command == AMD_RXE_COMMAND:
+            caps.discard("SYS_RESOURCE")
+            command_patch["command"] = VLLM_COMMAND
     # Mount paths are the strategic merge key. Remove the old path when swapping AMD runtime directories.
     mounts = []
     for entry in container["volumeMounts"]:
@@ -105,12 +122,13 @@ def render(deployment, transport):
                     "volumes": [volume],
                     "containers": [{
                         "name": "modelserver",
+                        **command_patch,
                         "env": [
                             {"name": key, "value": val} if val is not None else {"name": key, "$patch": "delete"}
                             for key, val in env_patch.items()
                         ],
                         "resources": {"requests": {RESOURCE: value}, "limits": {RESOURCE: value}},
-                        "securityContext": {"capabilities": {"add": capabilities}},
+                        "securityContext": {"capabilities": {"add": sorted(caps)}},
                         "volumeMounts": mounts,
                     }],
                 },

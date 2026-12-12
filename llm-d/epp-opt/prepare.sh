@@ -3,7 +3,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")" && pwd)
 upstream=${1:?usage: prepare.sh UPSTREAM_DIRECTORY}
 cd "$upstream"
-for pkg in model handler predictor cmd/predictor; do
+for pkg in model handler metrics; do
     mkdir -p "eppopt/$pkg"
     cp "$root/$pkg/"*.go "eppopt/$pkg/"
 done
@@ -35,6 +35,9 @@ replace('cmd/epp/main.go', '\tctx := ctrl.SetupSignalHandler()',
 replace('cmd/epp/main.go', '\tplugin.Register(handler.WholeFilterType, plugin.StabilityAlpha, handler.WholeFilterFactory)',
         '''	plugin.Register(handler.WholeFilterType, plugin.StabilityAlpha, handler.WholeFilterFactory)
 	plugin.Register(handler.CalibrationUtilizationType, plugin.StabilityAlpha, handler.CalibrationUtilizationFactory)''')
+replace('cmd/epp/main.go', '\tplugin.Register(handler.CalibrationUtilizationType, plugin.StabilityAlpha, handler.CalibrationUtilizationFactory)',
+        '''	plugin.Register(handler.CalibrationUtilizationType, plugin.StabilityAlpha, handler.CalibrationUtilizationFactory)
+	plugin.Register(handler.DefaultScorerType, plugin.StabilityAlpha, handler.DefaultScorerFactory)''')
 
 # Reuse upstream serial NIXLv2 orchestration with a per-request decode target.
 replace('pkg/sidecar/proxy/dispatch.go', '\t\tif prefillHostPort != "" {\n\t\t\troute.path',

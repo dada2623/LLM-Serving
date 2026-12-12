@@ -5,7 +5,7 @@
 ## 数据路径
 
 - 节点服务 `llm-serving-rxe.service` 在各自的 2.5 GbE 网卡上创建 `rxe_llm`，核验 IPv4 RoCE v2 GID index 1 和 `/dev/infiniband/uverbs0`。vLLM 使用 `hostNetwork` 和 `ClusterFirstWithHostNet`，每个节点占用一个模型端口 8000 和一个 NIXL 控制端口 18080。
-- `device-plugin.yaml` 在两个已标记的节点分配 `llm-d.ai/soft-roce`。每个 vLLM Pod 申请一份设备和 `IPC_LOCK`。AMD 使用启用 verbs 的 UCX 1.23.0，NVIDIA 的 NIXL CUDA wheel 通过独立库目录加载镜像自带的 verbs 实现。两端使用默认 NIXL 兼容检查。
+- `device-plugin.yaml` 在两个已标记的节点分配 `llm-d.ai/soft-roce`。每个 vLLM Pod 申请一份设备和 `IPC_LOCK`。AMD 的 RXE 部署另外为模型容器添加 `SYS_RESOURCE`，启动 vLLM 前运行 `ulimit -l unlimited`，让 UCX 注册 CPU staging 的 KV 缓存。切回 TCP 时，渲染器恢复原启动命令。AMD 使用启用 verbs 的 UCX 1.23.0，NVIDIA 的 NIXL CUDA wheel 通过独立库目录加载镜像自带的 verbs 实现。两端使用默认 NIXL 兼容检查。
 - Decode 经 `rc_verbs/rxe_llm:1` 从 Prefill 节点读 KV。数据走 Prefill GPU → CPU buffer → Ethernet → Decode CPU buffer → GPU。NIXL 元数据用 TCP 18080。
 - UFW 在物理网卡允许对端访问 UDP 4791、TCP 18080 和 TCP 8000。TCP 8000 也允许集群 Pod 从 CNI 接口访问本机地址。Flannel 将发往另一台节点物理地址的 Pod 流量伪装为本节点 IP，所以跨节点 EPP 到 vLLM 也需要对端 TCP 8000 规则。
 

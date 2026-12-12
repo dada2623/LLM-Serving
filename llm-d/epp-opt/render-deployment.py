@@ -110,7 +110,7 @@ def configure_envoy(text, calibration_enabled=False):
     return text
 
 
-def render(source, envoy, calibration, image, model, runtime, verified_pd, state_size,
+def render(source, envoy, calibration, image, predictor_image, model, runtime, verified_pd, state_size,
            calibration_namespace=None, calibration_pvc=None):
     namespace = source['metadata']['namespace']
     label = {'app.kubernetes.io/name': NAME}
@@ -181,8 +181,8 @@ def render(source, envoy, calibration, image, model, runtime, verified_pd, state
         'securityContext': {'runAsNonRoot': True, 'runAsUser': 65532, 'runAsGroup': 65532, 'fsGroup': 65532},
         'volumes': volumes,
         'containers': [{
-            'name': 'predictor', 'image': image, 'imagePullPolicy': 'Never',
-            'command': ['/app/predictor'], 'args': args, 'volumeMounts': mounts,
+            'name': 'predictor', 'image': predictor_image, 'imagePullPolicy': 'Never',
+            'command': ['python3', '-m', 'predictor'], 'args': args, 'volumeMounts': mounts,
             'ports': [{'name': 'http', 'containerPort': 8080}],
             'readinessProbe': {'httpGet': {'path': '/healthz', 'port': 'http'}},
             'resources': {'requests': {'cpu': '100m', 'memory': '64Mi'}, 'limits': {'cpu': '1', 'memory': '512Mi'}},
@@ -250,10 +250,12 @@ def main():
     parser.add_argument('--verified-pd', action='append', choices=('ap-nd', 'np-ad'), default=[])
     parser.add_argument('--state-size', default='1Gi')
     parser.add_argument('--image', required=True)
+    parser.add_argument('--predictor-image', required=True)
     args = parser.parse_args()
     calibration = args.calibration.read_text() if args.calibration else None
     print(json.dumps(render(json.loads(args.deployment.read_text()), args.envoy.read_text(), calibration,
-                            args.image, args.model, args.runtime, args.verified_pd, args.state_size,
+                            args.image, args.predictor_image, args.model, args.runtime,
+                            args.verified_pd, args.state_size,
                             args.calibration_namespace, args.calibration_pvc), indent=2))
 
 

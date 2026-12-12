@@ -6,6 +6,13 @@ router:
       targetPort: 8081
   epp:
     replicas: 1
+    image:
+      registry: docker.io/library
+      repository: epp-opt
+      tag: xgboost
+      pullPolicy: Never
+    flags:
+      allow-experimental-plugins: true
     pluginsConfigFile: optimized-baseline-plugins.yaml
     pluginsCustomConfig:
       optimized-baseline-plugins.yaml: |
@@ -16,11 +23,17 @@ router:
         - type: inflight-load-producer
         - type: prefix-cache-affinity-filter
         - type: token-load-scorer
+        - type: epp-opt-default-scorer
+        - type: epp-opt-whole-request-filter
         schedulingProfiles:
         - name: default
           plugins:
+          - pluginRef: epp-opt-whole-request-filter
           - pluginRef: prefix-cache-affinity-filter
+          - pluginRef: epp-opt-default-scorer
+            weight: 3
           - pluginRef: token-load-scorer
+            weight: 1
     resources:
       requests:
         cpu: "1"

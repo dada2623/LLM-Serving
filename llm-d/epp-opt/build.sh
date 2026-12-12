@@ -13,13 +13,12 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/src" "$work/image"
 git -C "$upstream" archive "$revision" | tar -x -C "$work/src"
-"$root/prepare.sh" "$work/src"
+bash "$root/prepare.sh" "$work/src"
 cp "$root/Dockerfile" "$work/image/"
 (
   cd "$work/src"
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$work/image/epp" ./cmd/epp
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$work/image/pd-sidecar" ./cmd/pd-sidecar
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$work/image/predictor" ./eppopt/cmd/predictor
 )
 if [[ -n "$archive" ]]; then
   python3 "$root/package-oci.py" "$archive" "$work/image" "$image" "$revision"

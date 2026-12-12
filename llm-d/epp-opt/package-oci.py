@@ -11,7 +11,7 @@ import tempfile
 
 
 OCI = 'application/vnd.oci.image.'
-EXECUTABLES = ('epp', 'pd-sidecar', 'predictor')
+EXECUTABLES = ('epp', 'pd-sidecar')
 
 
 def sha256(data):
@@ -47,7 +47,7 @@ def package(output, staging, image, revision):
             'architecture': 'amd64', 'os': 'linux',
             'config': {
                 'Entrypoint': ['/app/epp'], 'User': '65532:65532',
-                'ExposedPorts': {f'{port}/tcp': {} for port in (9002, 9003, 9090, 8080)},
+                'ExposedPorts': {f'{port}/tcp': {} for port in (9002, 9003, 9090)},
                 'Labels': {
                     'org.opencontainers.image.title': 'EPP-Opt',
                     'org.opencontainers.image.source': 'https://github.com/llm-d/llm-d-router',

@@ -5,6 +5,7 @@ plugins:
 - type: inflight-load-producer
 - type: prefix-cache-affinity-filter
 - type: token-load-scorer
+- type: epp-opt-default-scorer
 - type: epp-opt-whole-request-filter
 - type: e2e-prediction-pd-profile-handler
   parameters:
@@ -20,7 +21,10 @@ schedulingProfiles:
   plugins:
   - pluginRef: epp-opt-whole-request-filter
   - pluginRef: prefix-cache-affinity-filter
+  - pluginRef: epp-opt-default-scorer
+    weight: 3
   - pluginRef: token-load-scorer
+    weight: 1
 - name: epp-opt-candidates
   plugins:
   - pluginRef: token-load-scorer

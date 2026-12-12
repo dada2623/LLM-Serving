@@ -12,9 +12,11 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/llm-d/llm-d-router/eppopt/metrics"
 	"github.com/llm-d/llm-d-router/eppopt/model"
 	"github.com/llm-d/llm-d-router/pkg/common/routing"
 	fwkrequest "github.com/llm-d/llm-d-router/pkg/epp/framework/common/request"
+	"github.com/llm-d/llm-d-router/pkg/epp/framework/interface/datalayer"
 	"github.com/llm-d/llm-d-router/pkg/epp/framework/interface/plugin"
 	"github.com/llm-d/llm-d-router/pkg/epp/framework/interface/requesthandling"
 	"github.com/llm-d/llm-d-router/pkg/epp/framework/interface/scheduling"
@@ -85,6 +87,9 @@ func Factory(name string, params *json.Decoder, handle plugin.Handle) (plugin.Pl
 			return nil, errors.New("verifiedPD accepts only ap-nd and np-ad")
 		}
 		h.verified[route] = true
+	}
+	if err := metrics.Register(handle.Metrics()); err != nil {
+		return nil, err
 	}
 	go h.submitFeedback(handle.Context())
 	return h, nil
@@ -168,23 +173,20 @@ func address(ep scheduling.Endpoint) string {
 	return net.JoinHostPort(meta.Address, meta.Port)
 }
 
-func makePath(req *scheduling.InferenceRequest, runtime, route string, prefill, decode scheduling.Endpoint, p, d model.Load, input int, budget int64) path {
+type endpointLoad struct {
+	load     model.Load
+	requests int64
+}
+
+func makePath(req *scheduling.InferenceRequest, runtime, route string, prefill, decode scheduling.Endpoint, p, d endpointLoad, input int, budget int64) path {
 	return path{
 		Candidate: model.Candidate{
 			ID: route + "/" + endpointID(prefill) + "/" + endpointID(decode),
 			Features: model.Features{Model: req.TargetModel, Runtime: runtime, Route: route, Input: input, Budget: budget,
-				Prefill: p, Decode: d, InFlight: max(inFlight(prefill), inFlight(decode))},
+				Prefill: p.load, Decode: d.load, InFlight: max(p.requests, d.requests)},
 		},
 		prefill: prefill, decode: decode,
 	}
-}
-
-func inFlight(ep scheduling.Endpoint) int64 {
-	value, _ := ep.Get(attrconcurrency.InFlightLoadDataKey)
-	if load, ok := value.(*attrconcurrency.InFlightLoad); ok && load != nil {
-		return max(0, load.Requests)
-	}
-	return 0
 }
 
 func requestFeatures(req *scheduling.InferenceRequest) (int, int64, string) {
@@ -207,8 +209,10 @@ func (h *Handler) paths(req *scheduling.InferenceRequest, base scheduling.Endpoi
 	now := time.Now()
 	paths := make(map[string]path)
 	var baseline path
+	var baseLoad endpointLoad
 	if base != nil {
-		baseLoad, ok := h.load(base, input, now)
+		var ok bool
+		baseLoad, ok = h.load(base, input, now)
 		vendor := base.GetMetadata().Labels[vendorLabel]
 		if !ok || (vendor != model.AMD && vendor != model.NVIDIA) {
 			return path{}, nil, "missing-baseline-features"
@@ -221,7 +225,7 @@ func (h *Handler) paths(req *scheduling.InferenceRequest, base scheduling.Endpoi
 	}
 	type worker struct {
 		ep              scheduling.Endpoint
-		load            model.Load
+		load            endpointLoad
 		prefill, decode bool
 	}
 	workers := map[string][]worker{}
@@ -231,9 +235,13 @@ func (h *Handler) paths(req *scheduling.InferenceRequest, base scheduling.Endpoi
 		if vendor != model.AMD && vendor != model.NVIDIA {
 			continue
 		}
-		load, ok := h.load(ep, input, now)
-		if !ok {
-			continue
+		load := baseLoad
+		if base == nil || endpointID(ep) != endpointID(base) {
+			var ok bool
+			load, ok = h.load(ep, input, now)
+			if !ok {
+				continue
+			}
 		}
 		p, d := roles(ep)
 		workers[vendor] = append(workers[vendor], worker{ep, load, p, d})
@@ -291,11 +299,25 @@ func (h *Handler) ProcessResults(ctx context.Context, req *scheduling.InferenceR
 	var estimates model.Predictions
 	if len(candidates) > 1 {
 		var elapsed time.Duration
-		estimates, elapsed, reason = h.predict(ctx, candidates)
-		if _, ok := estimates.ByID[baseline.ID]; !ok && reason == "" {
+		var err error
+		estimates, elapsed, err = h.predict(ctx, candidates)
+		failure := metrics.NoFailure
+		switch {
+		case err != nil:
+			reason, failure = err.Error(), predictionFailure(err)
+		case estimates.ByID == nil:
+			reason, failure = "baseline-prediction-unavailable", metrics.FailureNilResponse
+		case !estimates.ByID[baseline.ID].Valid(baseline.Features.Budget):
 			reason = "baseline-prediction-unavailable"
+			failure = metrics.FailureLengthMismatch
+		default:
+			chosen = candidates[model.Choose(baseline.ID, estimates.ByID, baseline.Features.Budget)]
 		}
-		chosen = candidates[model.Choose(baseline.ID, estimates.ByID, baseline.Features.Budget)]
+		estimate := estimates.ByID[chosen.ID]
+		if baseline.Features.Budget == 1 {
+			estimate.TPOT = 0
+		}
+		metrics.RecordPrediction(ctx, h.name, Type, req, elapsed, estimate.TTFT, estimate.TPOT, failure)
 		logger.Info("EPP-Opt prediction", "requestID", req.RequestID, "rpcMs", milliseconds(elapsed), "fallback", reason,
 			"version", estimates.Version, "baseline", baseline.ID, "chosen", chosen.ID,
 			"baselineEstimate", estimates.ByID[baseline.ID], "chosenEstimate", estimates.ByID[chosen.ID])
@@ -309,21 +331,48 @@ func (h *Handler) ProcessResults(ctx context.Context, req *scheduling.InferenceR
 	return selected(chosen.decode, nil), nil
 }
 
-func (h *Handler) load(ep scheduling.Endpoint, input int, now time.Time) (model.Load, bool) {
+func (h *Handler) load(ep scheduling.Endpoint, input int, now time.Time) (endpointLoad, bool) {
 	m := ep.GetMetrics()
-	if !m.Updated() || m.UpdateTime.After(now) || now.Sub(m.UpdateTime) > time.Duration(h.config.MetricsMaxAgeSeconds)*time.Second ||
+	maxAge := time.Duration(h.config.MetricsMaxAgeSeconds) * time.Second
+	stale := func(at time.Time) bool { return at.After(now) || now.Sub(at) > maxAge }
+	if !m.Updated() || stale(m.UpdateTime) ||
 		m.RunningRequestsSize < 0 || m.WaitingQueueSize < 0 {
-		return model.Load{}, false
+		return endpointLoad{}, false
+	}
+	var kvUsage *float64
+	// A scrape can update one scalar while retaining the last value of another.
+	for _, field := range []datalayer.ScalarField{
+		datalayer.ScalarFieldWaitingQueueSize, datalayer.ScalarFieldRunningRequestsSize, datalayer.ScalarFieldKVCacheUsagePercent,
+	} {
+		sample, observed := m.ScalarSample(field)
+		if !observed {
+			continue
+		}
+		if stale(sample.ScrapeTime) {
+			return endpointLoad{}, false
+		}
+		if field == datalayer.ScalarFieldKVCacheUsagePercent && model.ValidKVCacheUsage(sample.Value) {
+			kvUsage = &sample.Value
+		}
 	}
 	raw, _ := ep.Get(attrprefix.PrefixCacheMatchInfoDataKey)
 	info, ok := raw.(*attrprefix.PrefixCacheMatchInfo)
 	if !ok || info == nil || info.CachedBlockCount() < 0 || info.BlockSizeTokens() < 0 {
-		return model.Load{}, false
+		return endpointLoad{}, false
 	}
-	return model.Load{
+	snapshot := endpointLoad{load: model.Load{
 		Cached:  min(input, info.CachedBlockCount()*info.BlockSizeTokens()),
 		Running: m.RunningRequestsSize, Waiting: m.WaitingQueueSize,
-	}, true
+		KVCacheUsage: kvUsage,
+	}}
+	value, _ := ep.Get(attrconcurrency.InFlightLoadDataKey)
+	if load, ok := value.(*attrconcurrency.InFlightLoad); ok && load != nil {
+		snapshot.requests = max(0, load.Requests)
+		if tokens := load.Tokens; tokens >= 0 {
+			snapshot.load.TokensInFlight = &tokens
+		}
+	}
+	return snapshot, true
 }
 
 func selected(decode, prefill scheduling.Endpoint) *scheduling.SchedulingResult {
